@@ -2,6 +2,7 @@
 
 pub mod pipeline;
 pub mod thread;
+pub mod wadalign;
 
 pub use pipeline::{IncidentPipeline, SessionStores};
 pub use thread::{PatcherThread, PrepareHost, PreparedHost, SessionParams, workshop_tests};

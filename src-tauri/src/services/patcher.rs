@@ -186,7 +186,13 @@ pub(crate) fn start_patcher_inner(
     let telemetry = crate::telemetry::state(app_handle);
 
     tracing::debug!("Start patcher requested (external injector)");
-    let injector_exe = resolve_resource(app_handle, INJECTOR_EXE_NAME)?;
+    let injector_exe = if ltk_manager_core::patching::wadalign::is_native_wadalign_enabled() {
+        PathBuf::new()
+    } else if let Ok(override_host) = std::env::var("LTK_PATCHER_HOST") {
+        PathBuf::from(override_host)
+    } else {
+        resolve_resource(app_handle, INJECTOR_EXE_NAME)?
+    };
     tracing::debug!("Using injector: {}", injector_exe.display());
 
     let stored_config = StoredPatcherConfig {
@@ -289,6 +295,16 @@ fn prepare_host(
     bundled_host: &Path,
     events: &dyn PatcherEvents,
 ) -> AppResult<PreparedHost> {
+    if let Ok(override_host) = std::env::var("LTK_PATCHER_HOST") {
+        let exe = PathBuf::from(override_host);
+        tracing::info!(exe = %exe.display(), "Using LTK_PATCHER_HOST override");
+        return Ok(PreparedHost {
+            exe,
+            binaries: PatcherBinaries::default(),
+            advisories: Advisories::default(),
+        });
+    }
+
     let staged = delivery
         .prepare(channel, bundled_host, || {
             events.overlay_progress(OverlayProgress::preparing(PrepareStep::Patcher));

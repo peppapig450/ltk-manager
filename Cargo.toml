@@ -19,6 +19,7 @@ members = [
     "crates/ltk-meta-docs",
     "crates/ltk-redact",
     "crates/ltk-telemetry",
+    "crates/ltk-wadalign",
 ]
 resolver = "2"
 
@@ -54,6 +55,9 @@ opt-level = 1
 [profile.dev.package.atlas]
 opt-level = 1
 
+[profile.dev.package.ltk-wadalign]
+opt-level = 1
+
 [workspace.dependencies]
 # Pinned to a rev until it ships on crates.io. Declared here rather than in
 # `ltk-manager-runtime` so moving the pin is one edit in the place every other
@@ -81,6 +85,7 @@ ltk-manager-workshop = { path = "crates/ltk-manager-workshop" }
 ltk-meta-docs = { path = "crates/ltk-meta-docs" }
 ltk-redact = { path = "crates/ltk-redact" }
 ltk-telemetry = { path = "crates/ltk-telemetry" }
+ltk-wadalign = { path = "crates/ltk-wadalign" }
 
 ltk_file = { version = "0.2.13", features = ["serde"] }
 ltk_hash = { version = "0.5.3", features = ["serde"] }
@@ -153,6 +158,7 @@ tar = "0.4"
 tempfile = "3"
 thiserror = "2"
 xxhash-rust = { version = "0.8", features = ["xxh64"] }
+zstd = "0.13"
 tracing = "0.1"
 # FBX and OBJ reads for the map editor's mesh import. A C library that its build script compiles.
 ufbx = "0.11.5"

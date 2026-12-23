@@ -25,6 +25,7 @@ use ltk_manager_runtime::diagnostics::telemetry;
 use ltk_manager_runtime::launcher::is_game_running;
 
 use super::pipeline::{IncidentPipeline, SessionStores};
+use super::wadalign;
 use ltk_manager_runtime::patcher::error::PatcherError;
 use ltk_manager_runtime::patcher::events::PatcherEvents;
 use ltk_manager_runtime::patcher::host::{HostConfig, HostLogLevel, PatcherHost};
@@ -179,6 +180,11 @@ impl PatcherThread {
     }
 
     fn run(self, prepare_host: PrepareHost) {
+        if wadalign::is_native_wadalign_enabled() {
+            self.run_native_wadalign();
+            return;
+        }
+
         let host = match prepare_host() {
             Ok(host) => host,
             Err(e) => {
@@ -218,6 +224,47 @@ impl PatcherThread {
 
         self.reset_to_idle();
         tracing::info!("Patcher thread exiting");
+    }
+
+    fn run_native_wadalign(self) {
+        let empty_advisories = Advisories::default();
+        let mut force_rebuild = self.force_rebuild;
+        let mut rebuilds = 0u64;
+
+        loop {
+            let Some(overlay_prefix) =
+                self.build_overlay(force_rebuild, rebuilds, &empty_advisories)
+            else {
+                return;
+            };
+            force_rebuild = false;
+
+            let overlay_root = PathBuf::from(overlay_prefix.trim_end_matches(['/', '\\']));
+            let end = match wadalign::run_wadalign_session(
+                &self.config,
+                &overlay_root,
+                &self.stop_flag,
+                &self.refresh,
+                &self.observer,
+                || self.enter_patching(overlay_prefix.clone()),
+            ) {
+                Ok(end) => end,
+                Err(e) => {
+                    tracing::error!(error = ?e, "Native WadAlign session failed");
+                    self.events.error(e);
+                    SessionEnd::Stopped
+                }
+            };
+
+            if end == SessionEnd::Stopped {
+                break;
+            }
+            rebuilds += 1;
+            self.resume_building();
+        }
+
+        self.reset_to_idle();
+        tracing::info!("Native WadAlign patcher thread exiting");
     }
 
     /// Reports a start that got no host, by the delivery failure's kind.

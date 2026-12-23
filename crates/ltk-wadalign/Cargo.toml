@@ -1,0 +1,25 @@
+[package]
+name = "ltk-wadalign"
+version = "0.1.0"
+description = "In-place WAD archive alignment and transactional patching for LTK Manager"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/LeagueToolkit/ltk-manager"
+
+[dependencies]
+filetime = { workspace = true }
+flate2 = { workspace = true }
+fs-err = { workspace = true }
+parking_lot = { workspace = true }
+rayon = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+walkdir = { workspace = true }
+xxhash-rust = { version = "0.8", features = ["xxh3", "xxh64"] }
+zstd = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -29,6 +29,7 @@ chrono = { workspace = true }
 fs-err = { workspace = true }
 ltk-redact = { workspace = true }
 ltk-telemetry = { workspace = true }
+ltk-wadalign = { workspace = true }
 ltk_overlay = { workspace = true }
 parking_lot = { workspace = true }
 quick-xml = { workspace = true }
