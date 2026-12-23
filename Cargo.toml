@@ -19,6 +19,7 @@ members = [
     "crates/ltk-meta-docs",
     "crates/ltk-redact",
     "crates/ltk-telemetry",
+    "crates/ltk-wadalign",
 ]
 resolver = "2"
 
@@ -162,6 +163,7 @@ webp = "0.3"
 windows-sys = "0.59"
 windows-native-keyring-store = "1.1.0"
 zip = "2.2.0"
+zstd = "0.13"
 # Lossless YAML: the declarations writer edits `game_data.yaml` in place (#626).
 # `rowan` is the tree it is built on, pinned to the same minor.
 yaml-edit = { version = "0.3.6", default-features = false }

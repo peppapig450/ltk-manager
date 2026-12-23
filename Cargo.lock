@@ -3884,6 +3884,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ltk-wadalign"
+version = "0.1.0"
+dependencies = [
+ "filetime",
+ "flate2",
+ "fs-err",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tracing",
+ "walkdir",
+ "xxhash-rust",
+ "zstd 0.13.3",
+]
+
+[[package]]
 name = "ltk_anim"
 version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
