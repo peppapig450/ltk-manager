@@ -29,17 +29,17 @@ tauri-plugin-autostart = "2"
 tauri-plugin-window-state = "2"
 tauri-plugin-clipboard-manager = "2"
 
-atlas = { path = "../crates/atlas", features = ["ts"] }
+atlas = { workspace = true, features = ["ts"] }
 hexshade = { workspace = true }
 ltk-manager-assets = { path = "../crates/ltk-manager-assets", features = ["ts"] }
 ltk-manager-audio = { path = "../crates/ltk-manager-audio", features = ["ts"] }
 ltk-manager-base = { path = "../crates/ltk-manager-base", features = ["ts"] }
 ltk-manager-bin = { path = "../crates/ltk-manager-bin", features = ["ts"] }
-ltk-manager-core = { path = "../crates/ltk-manager-core", features = ["ts"] }
+ltk-manager-core = { workspace = true, features = ["ts"] }
 ltk-manager-game = { path = "../crates/ltk-manager-game", features = ["ts"] }
 ltk-manager-library = { path = "../crates/ltk-manager-library", features = ["ts"] }
 ltk-manager-problems = { path = "../crates/ltk-manager-problems", features = ["ts"] }
-ltk-manager-runeforge = { path = "../crates/ltk-manager-runeforge", features = ["ts"] }
+ltk-manager-runeforge = { workspace = true, features = ["ts"] }
 ltk-manager-runtime = { path = "../crates/ltk-manager-runtime", features = ["ts"] }
 ltk-manager-workshop = { path = "../crates/ltk-manager-workshop", features = ["ts"] }
 ltk-redact = { workspace = true }
