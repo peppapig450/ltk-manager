@@ -20,11 +20,21 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const APPLY_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const RESTORE_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Returns `true` when `LTK_WADALIGN_NATIVE` is enabled (`1`, `true`, or `yes`).
+/// Returns `true` when the native WadAlign backend should be used.
+///
+/// Enabled by default unless `LTK_PATCHER_HOST` is set (to use an external host) or
+/// `LTK_WADALIGN_NATIVE` is explicitly disabled (`0`, `false`, `no`, or `off`).
 pub fn is_native_wadalign_enabled() -> bool {
-    std::env::var("LTK_WADALIGN_NATIVE")
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    if std::env::var_os("LTK_PATCHER_HOST").is_some() {
+        return false;
+    }
+    match std::env::var("LTK_WADALIGN_NATIVE") {
+        Ok(v) => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        Err(_) => true,
+    }
 }
 
 /// Runs one native WadAlign patching session against `overlay_root`.
@@ -47,16 +57,16 @@ pub fn run_wadalign_session(
 
     let cancelled = || stop_flag.load(Ordering::SeqCst);
 
-    // Recover any patch left behind by an earlier crash before diffing/building.
-    restore_or_log(&store, &final_dir, &cancelled)?;
-
     while is_game_running() && !cancelled() {
         thread::sleep(POLL_INTERVAL);
     }
+
     if cancelled() {
         observer.session_stopped();
         return Ok(SessionEnd::Stopped);
     }
+
+    restore_or_log(&store, &final_dir, &cancelled)?;
 
     let apply_once = || -> AppResult<bool> {
         let files = diff_overlay_wads(overlay_root, &final_dir)
@@ -123,8 +133,8 @@ pub fn run_wadalign_session(
             observer.observe(InjectorEvent::GameAttached { pid: None });
         } else if !running && game_open {
             game_open = false;
-            let _ = restore_or_log(&store, &final_dir, &|| false);
             observer.observe(InjectorEvent::GameExited);
+            restore_or_log(&store, &final_dir, &|| false)?;
 
             if refresh.is_due(Instant::now()) {
                 break Ok(SessionEnd::Refresh);
@@ -147,13 +157,12 @@ pub fn run_wadalign_session(
     while is_game_running() && Instant::now() < deadline {
         thread::sleep(POLL_INTERVAL);
     }
-    if let Err(e) = restore_or_log(&store, &final_dir, &|| false) {
-        tracing::error!(error = %e, "Failed to restore game WADs on session teardown");
-    }
 
     if matches!(outcome, Ok(SessionEnd::Stopped)) {
         observer.session_stopped();
     }
+
+    restore_or_log(&store, &final_dir, &|| false)?;
     outcome
 }
 

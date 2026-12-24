@@ -10,11 +10,14 @@ use walkdir::WalkDir;
 
 use crate::error::{Error, Result};
 use crate::patch::{Patch, PatchSlot, PatchedWad};
-use crate::propbin::{PropBin, pad_prop_exact, rewrite_paths_in_bin, split_prop};
+use crate::propbin::{
+    PropBin, pad_prop_exact, rewrite_paths_in_bin_with_hashes, split_prop,
+};
 use crate::textures::{bgra_tex_as_dxt5, smaller_textures, tex_as_dds, TEX_MAGIC};
 use crate::wad::{
     align_zstd_chunk, content_digest, holds_patch, make_frame, path_hash, prefix_budget,
-    read_head_and_toc, toc_sha256, wad_toc_file, xx3, ModFile, Toc, TocEntry,
+    read_chunk_decompressed, read_head_and_toc, toc_sha256, wad_toc_file, xx3, ModFile, Toc,
+    TocEntry,
 };
 use crate::xxh3_align::{solve_xxh3_64_at_block, solve_xxh3_64_suffix};
 
@@ -35,6 +38,14 @@ const GLOBAL_BORROW_SLOTS: &[&str] = &[
     "ASSETS/Loot/Companions/SGPig/Loot_SGPig_Lovestruck_Tier3.tex",
     "ASSETS/Loot/Companions/SGPig/Loot_SGPig_Firecracker_Tier3.tex",
     "ASSETS/Loot/Companions/SGPig/Loot_SGPig_Fuwa_Tier3.tex",
+];
+
+const KNOWN_GAME_FONTS: &[&str] = &[
+    "ASSETS/UX/Fonts/UttumDotum.ttf",
+    "ASSETS/UX/Fonts/BeaufortforLOL-Bold.ttf",
+    "ASSETS/UX/Fonts/BeaufortforLOL-Regular.ttf",
+    "ASSETS/UX/Fonts/Spiegel_TT_Regular.ttf",
+    "ASSETS/UX/Fonts/Spiegel_TT_Bold.ttf",
 ];
 
 const FAST_LEVELS: &[i32] = &[3, 9];
@@ -263,12 +274,15 @@ pub fn build_patch_from_files(
         }
     }
 
-    // Tracks assets relocated into Global donor slots: orig_path_hash -> donor_path_hash.
+    // Tracks assets relocated into Global donor slots (or pointed to existing game files):
+    // orig_path_hash -> target_path_hash (for PROP type 18 file-hash fields)
+    // orig_path_hash -> target_path_string (for PROP type 16 string fields)
     let mut file_redirects: HashMap<u64, u64> = HashMap::new();
-    // Deduplicates borrowed payloads by content_digest -> (donor_path, donor_hash).
+    let mut string_hash_redirects: HashMap<u64, String> = HashMap::new();
+    // Deduplicates borrowed/pointed payloads by content_digest -> (target_path, target_hash).
     let mut borrowed_by_digest: HashMap<String, (String, u64)> = HashMap::new();
 
-    // Pass 1: place assets in own slot, falling back to Global donor slots.
+    // Pass 1: place assets in own slot, falling back to existing game files or Global donor slots.
     for asset in assets {
         let Some(wad_path) = game_wads.get(&asset.wad_name.to_ascii_lowercase()).cloned() else {
             report.unplaced.push(format!("{}:{:016x} (WAD not found)", asset.wad_name, asset.path_hash));
@@ -299,8 +313,19 @@ pub fn build_patch_from_files(
             asset.data
         };
         let digest = content_digest(&borrow_data);
-        if let Some((_, donor_hash)) = borrowed_by_digest.get(&digest) {
+        if let Some((donor_path, donor_hash)) = borrowed_by_digest.get(&digest) {
             file_redirects.insert(asset.path_hash, *donor_hash);
+            string_hash_redirects.insert(asset.path_hash, donor_path.clone());
+            report.placed_borrowed += 1;
+            continue;
+        }
+
+        if let Some((game_path_str, game_hash)) =
+            match_existing_game_font(&global_wad, &toc_cache[&global_wad], &borrow_data, &digest)?
+        {
+            borrowed_by_digest.insert(digest, (game_path_str.clone(), game_hash));
+            file_redirects.insert(asset.path_hash, game_hash);
+            string_hash_redirects.insert(asset.path_hash, game_path_str);
             report.placed_borrowed += 1;
             continue;
         }
@@ -315,6 +340,7 @@ pub fn build_patch_from_files(
                 .push((donor.entry, aligned));
             borrowed_by_digest.insert(digest, (donor.path.clone(), donor.path_hash));
             file_redirects.insert(asset.path_hash, donor.path_hash);
+            string_hash_redirects.insert(asset.path_hash, donor.path);
             report.placed_borrowed += 1;
         } else {
             report.unplaced.push(format!(
@@ -336,9 +362,13 @@ pub fn build_patch_from_files(
             continue;
         };
 
-        if !file_redirects.is_empty()
-            && let Ok(Some(repointed)) =
-                rewrite_paths_in_bin(&bin_file.data, &empty_strings, &file_redirects)
+        if (!file_redirects.is_empty() || !string_hash_redirects.is_empty())
+            && let Ok(Some(repointed)) = rewrite_paths_in_bin_with_hashes(
+                &bin_file.data,
+                &empty_strings,
+                &string_hash_redirects,
+                &file_redirects,
+            )
         {
             bin_file.data = repointed;
         }
@@ -606,6 +636,39 @@ fn load_global_donors(global_toc: &Toc) -> Vec<DonorSlot> {
 
     out.sort_by_key(|d| (d.entry.usz, d.entry.csz));
     out
+}
+
+fn match_existing_game_font(
+    global_wad: &Path,
+    global_toc: &Toc,
+    data: &[u8],
+    digest: &str,
+) -> Result<Option<(String, u64)>> {
+    let target_len = u32::try_from(data.len()).ok();
+    let Some(target_len) = target_len else {
+        return Ok(None);
+    };
+    for &font_path in KNOWN_GAME_FONTS {
+        let ph = path_hash(font_path);
+        let Some(&entry) = global_toc.get(&ph) else {
+            continue;
+        };
+        if entry.usz != target_len {
+            continue;
+        }
+        let mut f = File::open(global_wad)?;
+        if let Some(existing) = read_chunk_decompressed(f.file_mut(), &entry)?
+            && content_digest(&existing) == digest
+        {
+            tracing::info!(
+                font = font_path,
+                bytes = data.len(),
+                "Matched overlay asset to existing game font; pointing there"
+            );
+            return Ok(Some((font_path.to_string(), ph)));
+        }
+    }
+    Ok(None)
 }
 
 fn get_toc<'a>(cache: &'a mut HashMap<PathBuf, Toc>, wad_path: &Path) -> Result<&'a Toc> {

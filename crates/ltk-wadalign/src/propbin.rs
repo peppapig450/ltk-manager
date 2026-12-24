@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use crate::error::{Error, Result};
+use crate::wad::path_hash;
 
 const PROP_MAGIC: &[u8; 4] = b"PROP";
 const PROP_VERSION: u32 = 3;
@@ -36,19 +37,25 @@ impl PropBin {
         let version = u32::from_le_bytes(data[4..8].try_into().unwrap());
         let dep_count = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
         if version != PROP_VERSION {
-            return Err(Error::InvalidProp(format!("unsupported PROP version {version}")));
+            return Err(Error::InvalidProp(format!(
+                "unsupported PROP version {version}"
+            )));
         }
 
         let mut pos = 12usize;
-        let mut dependencies = Vec::with_capacity(dep_count);
+        let mut dependencies = Vec::new();
         for _ in 0..dep_count {
             if pos + 2 > data.len() {
-                return Err(Error::InvalidProp("truncated dependency length".to_string()));
+                return Err(Error::InvalidProp(
+                    "truncated dependency length".to_string(),
+                ));
             }
             let n = u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap()) as usize;
             pos += 2;
             if pos + n > data.len() {
-                return Err(Error::InvalidProp("truncated dependency string".to_string()));
+                return Err(Error::InvalidProp(
+                    "truncated dependency string".to_string(),
+                ));
             }
             dependencies.push(data[pos..pos + n].to_vec());
             pos += n;
@@ -60,7 +67,9 @@ impl PropBin {
         let object_count = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
         pos += 4;
         if object_count > 100_000 {
-            return Err(Error::InvalidProp(format!("implausible object count {object_count}")));
+            return Err(Error::InvalidProp(format!(
+                "implausible object count {object_count}"
+            )));
         }
 
         if pos + 4 * object_count > data.len() {
@@ -80,12 +89,16 @@ impl PropBin {
             let size = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
             pos += 4;
             if size < 6 || pos + size > data.len() {
-                return Err(Error::InvalidProp(format!("object {index} size {size} out of bounds")));
+                return Err(Error::InvalidProp(format!(
+                    "object {index} size {size} out of bounds"
+                )));
             }
             let blob = &data[pos..pos + size];
             let prop_count = u16::from_le_bytes(blob[4..6].try_into().unwrap());
             if prop_count > 10_000 {
-                return Err(Error::InvalidProp(format!("object {index} has implausible prop count")));
+                return Err(Error::InvalidProp(format!(
+                    "object {index} has implausible prop count"
+                )));
             }
             objects.push(blob.to_vec());
             pos += size;
@@ -109,7 +122,9 @@ impl PropBin {
     /// Serializes this PROP binary back to bytes.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         if self.classes.len() != self.objects.len() {
-            return Err(Error::InvalidProp("class/object count mismatch".to_string()));
+            return Err(Error::InvalidProp(
+                "class/object count mismatch".to_string(),
+            ));
         }
 
         let mut out = Vec::new();
@@ -140,7 +155,9 @@ impl PropBin {
     pub fn add_dependency(&mut self, path: &str) -> Result<bool> {
         let dep = path.as_bytes();
         if dep.len() > STRING_MAX {
-            return Err(Error::InvalidProp("dependency path exceeds u16 limit".to_string()));
+            return Err(Error::InvalidProp(
+                "dependency path exceeds u16 limit".to_string(),
+            ));
         }
         if self.dependencies.iter().any(|d| d.as_slice() == dep) {
             return Ok(false);
@@ -255,18 +272,15 @@ pub fn split_prop(raw_bin: &[u8], parts: usize) -> Result<Vec<Vec<u8>>> {
 
     let mut cuts = vec![0usize];
     let mut run = 0usize;
-    let mut k = 1usize;
     for (i, &s) in sizes.iter().enumerate() {
-        if k < parts && run * parts >= total * k && i > *cuts.last().unwrap() {
+        let remaining = parts - cuts.len();
+        if remaining > 0 && (run * parts >= total * cuts.len() || sizes.len() - i == remaining) {
             cuts.push(i);
-            k += 1;
         }
+
         run += s;
     }
-    while cuts.len() < parts {
-        let next = (*cuts.last().unwrap() + 1).max(pb.objects.len() - (parts - cuts.len()));
-        cuts.push(next);
-    }
+
     cuts.push(pb.objects.len());
 
     let mut out = Vec::with_capacity(parts);
@@ -311,7 +325,22 @@ pub fn rewrite_paths_in_bin(
     strings: &HashMap<String, String>,
     files: &HashMap<u64, u64>,
 ) -> Result<Option<Vec<u8>>> {
-    if strings.is_empty() && files.is_empty() {
+    let empty_hash_strings = HashMap::new();
+    rewrite_paths_in_bin_with_hashes(raw_bin, strings, &empty_hash_strings, files)
+}
+
+/// Rewrites string paths (type 16) and `XXH64` file hashes (type 18) inside a PROP v3 binary,
+/// also matching string paths by their `XXH64` path hash via `hash_strings`.
+///
+/// `hash_strings` maps original 64-bit path hashes to replacement path strings (checking both
+/// the exact lowercased string hash and `.dds` / `.tex` extension equivalents).
+pub fn rewrite_paths_in_bin_with_hashes(
+    raw_bin: &[u8],
+    strings: &HashMap<String, String>,
+    hash_strings: &HashMap<u64, String>,
+    files: &HashMap<u64, u64>,
+) -> Result<Option<Vec<u8>>> {
+    if strings.is_empty() && hash_strings.is_empty() && files.is_empty() {
         return Ok(None);
     }
 
@@ -319,7 +348,7 @@ pub fn rewrite_paths_in_bin(
     let mut changed = false;
 
     for blob in &mut pb.objects {
-        if let Some(new_blob) = rewrite_object_blob(blob, strings, files)? {
+        if let Some(new_blob) = rewrite_object_blob(blob, strings, hash_strings, files)? {
             *blob = new_blob;
             changed = true;
         }
@@ -331,9 +360,39 @@ pub fn rewrite_paths_in_bin(
     Ok(Some(pb.to_bytes()?))
 }
 
+fn lookup_string_replacement<'a>(
+    s: &str,
+    strings: &'a HashMap<String, String>,
+    hash_strings: &'a HashMap<u64, String>,
+) -> Option<&'a str> {
+    let lower = s.to_ascii_lowercase();
+    if let Some(repl) = strings.get(&lower) {
+        return Some(repl.as_str());
+    }
+    if hash_strings.is_empty() {
+        return None;
+    }
+    if let Some(repl) = hash_strings.get(&path_hash(&lower)) {
+        return Some(repl.as_str());
+    }
+    if let Some(stem) = lower.strip_suffix(".dds") {
+        let tex = format!("{stem}.tex");
+        if let Some(repl) = hash_strings.get(&path_hash(&tex)) {
+            return Some(repl.as_str());
+        }
+    } else if let Some(stem) = lower.strip_suffix(".tex") {
+        let dds = format!("{stem}.dds");
+        if let Some(repl) = hash_strings.get(&path_hash(&dds)) {
+            return Some(repl.as_str());
+        }
+    }
+    None
+}
+
 fn rewrite_object_blob(
     blob: &[u8],
     strings: &HashMap<String, String>,
+    hash_strings: &HashMap<u64, String>,
     files: &HashMap<u64, u64>,
 ) -> Result<Option<Vec<u8>>> {
     if blob.len() < 6 {
@@ -352,13 +411,15 @@ fn rewrite_object_blob(
         out.extend_from_slice(&blob[pos..pos + 5]);
         let kind = blob[pos + 4];
         pos += 5;
-        let (next, hit) = rewrite_value(blob, pos, kind, &mut out, strings, files)?;
+        let (next, hit) = rewrite_value(blob, pos, kind, &mut out, strings, hash_strings, files)?;
         pos = next;
         changed |= hit;
     }
 
     if pos != blob.len() {
-        return Err(Error::InvalidProp("object blob length mismatch".to_string()));
+        return Err(Error::InvalidProp(
+            "object blob length mismatch".to_string(),
+        ));
     }
     Ok(changed.then_some(out))
 }
@@ -369,6 +430,7 @@ fn rewrite_value(
     kind: u8,
     out: &mut Vec<u8>,
     strings: &HashMap<String, String>,
+    hash_strings: &HashMap<u64, String>,
     files: &HashMap<u64, u64>,
 ) -> Result<(usize, bool)> {
     if kind == STRING_TYPE {
@@ -382,7 +444,7 @@ fn rewrite_value(
         }
         let raw_str = &buf[off + 2..end];
         if let Ok(s) = std::str::from_utf8(raw_str)
-            && let Some(repl) = strings.get(&s.to_ascii_lowercase())
+            && let Some(repl) = lookup_string_replacement(s, strings, hash_strings)
         {
             out.extend_from_slice(&(repl.len() as u16).to_le_bytes());
             out.extend_from_slice(repl.as_bytes());
@@ -420,7 +482,8 @@ fn rewrite_value(
                 return Err(Error::InvalidProp("truncated container header".to_string()));
             }
             let elem_kind = buf[off];
-            let declared_size = u32::from_le_bytes(buf[off + 1..off + 5].try_into().unwrap()) as usize;
+            let declared_size =
+                u32::from_le_bytes(buf[off + 1..off + 5].try_into().unwrap()) as usize;
             let count = u32::from_le_bytes(buf[off + 5..off + 9].try_into().unwrap()) as usize;
             let body_end = off + 5 + declared_size;
             if body_end > buf.len() {
@@ -435,7 +498,8 @@ fn rewrite_value(
             let mut pos = off + 9;
             let mut changed = false;
             for _ in 0..count {
-                let (next, hit) = rewrite_value(buf, pos, elem_kind, out, strings, files)?;
+                let (next, hit) =
+                    rewrite_value(buf, pos, elem_kind, out, strings, hash_strings, files)?;
                 pos = next;
                 changed |= hit;
             }
@@ -446,7 +510,9 @@ fn rewrite_value(
         // Struct (130) and Embedded (131)
         130 | 131 => {
             if off + 4 > buf.len() {
-                return Err(Error::InvalidProp("truncated struct class hash".to_string()));
+                return Err(Error::InvalidProp(
+                    "truncated struct class hash".to_string(),
+                ));
             }
             let class_hash = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
             out.extend_from_slice(&class_hash.to_le_bytes());
@@ -456,8 +522,10 @@ fn rewrite_value(
             if off + 10 > buf.len() {
                 return Err(Error::InvalidProp("truncated struct header".to_string()));
             }
-            let declared_size = u32::from_le_bytes(buf[off + 4..off + 8].try_into().unwrap()) as usize;
-            let field_count = u16::from_le_bytes(buf[off + 8..off + 10].try_into().unwrap()) as usize;
+            let declared_size =
+                u32::from_le_bytes(buf[off + 4..off + 8].try_into().unwrap()) as usize;
+            let field_count =
+                u16::from_le_bytes(buf[off + 8..off + 10].try_into().unwrap()) as usize;
             let body_end = off + 8 + declared_size;
             if body_end > buf.len() {
                 return Err(Error::InvalidProp("struct overruns buffer".to_string()));
@@ -476,7 +544,8 @@ fn rewrite_value(
                 out.extend_from_slice(&buf[pos..pos + 5]);
                 let fkind = buf[pos + 4];
                 pos += 5;
-                let (next, hit) = rewrite_value(buf, pos, fkind, out, strings, files)?;
+                let (next, hit) =
+                    rewrite_value(buf, pos, fkind, out, strings, hash_strings, files)?;
                 pos = next;
                 changed |= hit;
             }
@@ -496,7 +565,7 @@ fn rewrite_value(
             if present == 0 {
                 return Ok((off + 2, false));
             }
-            rewrite_value(buf, off + 2, elem_kind, out, strings, files)
+            rewrite_value(buf, off + 2, elem_kind, out, strings, hash_strings, files)
         }
         // Map (134)
         134 => {
@@ -505,7 +574,8 @@ fn rewrite_value(
             }
             let key_kind = buf[off];
             let val_kind = buf[off + 1];
-            let declared_size = u32::from_le_bytes(buf[off + 2..off + 6].try_into().unwrap()) as usize;
+            let declared_size =
+                u32::from_le_bytes(buf[off + 2..off + 6].try_into().unwrap()) as usize;
             let count = u32::from_le_bytes(buf[off + 6..off + 10].try_into().unwrap()) as usize;
             let body_end = off + 6 + declared_size;
             if body_end > buf.len() {
@@ -521,8 +591,10 @@ fn rewrite_value(
             let mut pos = off + 10;
             let mut changed = false;
             for _ in 0..count {
-                let (next_k, hit_k) = rewrite_value(buf, pos, key_kind, out, strings, files)?;
-                let (next_v, hit_v) = rewrite_value(buf, next_k, val_kind, out, strings, files)?;
+                let (next_k, hit_k) =
+                    rewrite_value(buf, pos, key_kind, out, strings, hash_strings, files)?;
+                let (next_v, hit_v) =
+                    rewrite_value(buf, next_k, val_kind, out, strings, hash_strings, files)?;
                 pos = next_v;
                 changed |= hit_k | hit_v;
             }
@@ -530,7 +602,9 @@ fn rewrite_value(
             out[size_pos..size_pos + 4].copy_from_slice(&new_size.to_le_bytes());
             Ok((pos.max(body_end), changed))
         }
-        _ => Err(Error::InvalidProp(format!("unsupported PROP value kind {kind}"))),
+        _ => Err(Error::InvalidProp(format!(
+            "unsupported PROP value kind {kind}"
+        ))),
     }
 }
 
@@ -560,6 +634,19 @@ mod tests {
     }
 
     #[test]
+    fn split_prop_keeps_each_part_nonempty_if_object_sizes_vary() {
+        let mut pb = PropBin::parse(&sample_prop_bin()).unwrap();
+        pb.append_dummy(16, 1).unwrap();
+        pb.append_dummy(512, 2).unwrap();
+        pb.append_dummy(16, 3).unwrap();
+
+        let parts = split_prop(&pb.to_bytes().unwrap(), 4).unwrap();
+        for part in parts {
+            assert_eq!(PropBin::parse(&part).unwrap().objects.len(), 1);
+        }
+    }
+
+    #[test]
     fn split_prop_preserves_all_objects_and_dependencies() {
         let mut pb = PropBin {
             version: 3,
@@ -578,5 +665,44 @@ mod tests {
         assert_eq!(p0.dependencies.len(), 1);
         assert!(p1.dependencies.is_empty());
         assert_eq!(p0.objects.len() + p1.objects.len(), 4);
+    }
+
+    #[test]
+    fn rewrite_paths_in_bin_with_hashes_rewrites_strings_and_dds_tex_equivalents() {
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+        blob.extend_from_slice(&1u16.to_le_bytes());
+        blob.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+        blob.push(STRING_TYPE);
+        let orig = "ASSETS/Custom/Skin_TX_CM.dds";
+        blob.extend_from_slice(&(orig.len() as u16).to_le_bytes());
+        blob.extend_from_slice(orig.as_bytes());
+
+        let pb = PropBin {
+            version: 3,
+            dependencies: Vec::new(),
+            classes: vec![0x1111_2222],
+            objects: vec![blob],
+        };
+        let raw = pb.to_bytes().unwrap();
+
+        let donor = "ASSETS/UX/TFT/Donor.tex";
+        let mut hash_strings = HashMap::new();
+        hash_strings.insert(path_hash("ASSETS/Custom/Skin_TX_CM.tex"), donor.to_string());
+
+        let rewritten = rewrite_paths_in_bin_with_hashes(
+            &raw,
+            &HashMap::new(),
+            &hash_strings,
+            &HashMap::new(),
+        )
+        .unwrap()
+        .expect("should rewrite .dds string via .tex path hash");
+
+        let parsed = PropBin::parse(&rewritten).unwrap();
+        assert_eq!(parsed.objects.len(), 1);
+        let s_len = u16::from_le_bytes(parsed.objects[0][11..13].try_into().unwrap()) as usize;
+        let s = std::str::from_utf8(&parsed.objects[0][13..13 + s_len]).unwrap();
+        assert_eq!(s, donor);
     }
 }

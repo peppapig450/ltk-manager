@@ -3619,6 +3619,7 @@ dependencies = [
  "ltk-manager-workshop",
  "ltk-redact",
  "ltk-telemetry",
+ "ltk-wadalign",
  "ltk_hash",
  "ltk_meta",
  "ltk_overlay",
@@ -3881,6 +3882,26 @@ dependencies = [
  "thiserror 2.0.18",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "ltk-wadalign"
+version = "0.1.0"
+dependencies = [
+ "filetime",
+ "flate2",
+ "fs-err",
+ "parking_lot",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tracing",
+ "walkdir",
+ "xxhash-rust",
+ "zstd 0.13.3",
 ]
 
 [[package]]

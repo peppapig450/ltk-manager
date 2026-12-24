@@ -146,7 +146,7 @@ impl OriginalsPack {
                     break;
                 }
                 let n = u64::from_le_bytes(head[20..28].try_into().unwrap());
-                if end + Self::HEAD_LEN + n > size {
+                if n > size - end - Self::HEAD_LEN {
                     break;
                 }
                 let digest = hex_encode(&head[4..20]);
@@ -238,13 +238,16 @@ impl OriginalsPack {
         file.flush()?;
         file.sync_all()?;
 
-        let index = state.index.get_or_insert_with(HashMap::new);
+        let PackInner { index, checked, .. } = &mut *state;
+        let index = index.get_or_insert_with(HashMap::new);
         for (digest, off, len) in added {
             index.insert(digest.clone(), (off, len));
-            state.checked.insert(digest);
+            checked.insert(digest);
         }
+
         state.end = at;
         state.size = at;
+
         Ok(())
     }
 
@@ -444,9 +447,7 @@ impl PatchStore {
             .and_then(|()| write_durably(&self.json_path, &json_bytes))
         {
             self.discard();
-            return Err(Error::Patch(format!(
-                "cannot save original WAD bytes: {e}"
-            )));
+            return Err(Error::Patch(format!("cannot save original WAD bytes: {e}")));
         }
 
         let write_result: Result<()> = (|| {
@@ -512,18 +513,13 @@ impl PatchStore {
             }
         };
 
-        let mut state: RecordState = serde_json::from_str(&json_text).map_err(|e| {
-            self.discard();
-            Error::PatchRecordLost(format!("cannot parse applied.json: {e}"))
-        })?;
+        let mut state: RecordState = serde_json::from_str(&json_text)
+            .map_err(|e| Error::PatchRecordLost(format!("cannot parse applied.json: {e}")))?;
 
-        let originals = std::fs::read(&self.bin_path).map_err(|e| {
-            self.discard();
-            Error::PatchRecordLost(format!("saved original bytes missing: {e}"))
-        })?;
+        let originals = std::fs::read(&self.bin_path)
+            .map_err(|e| Error::PatchRecordLost(format!("saved original bytes missing: {e}")))?;
 
         if content_digest(&originals) != state.bin_digest {
-            self.discard();
             return Err(Error::PatchRecordLost(
                 "saved original bytes digest mismatch".to_string(),
             ));
@@ -534,7 +530,6 @@ impl PatchStore {
             for s in &w.slots {
                 if s.packed == Some(true) && !packed_map.contains_key(&s.orig_digest) {
                     let bytes = self.pack.read(&s.orig_digest).ok_or_else(|| {
-                        self.discard();
                         Error::PatchRecordLost(
                             "original bytes in originals.pack are missing or corrupted".to_string(),
                         )
@@ -576,8 +571,21 @@ impl PatchStore {
                         let at = s.orig_at.ok_or_else(|| {
                             Error::PatchRecordLost("slot record missing orig_at".to_string())
                         })?;
-                        &originals[at..at + s.csz as usize]
+                        originals
+                            .get(at..)
+                            .and_then(|bytes| bytes.get(..s.csz as usize))
+                            .ok_or_else(|| {
+                                Error::PatchRecordLost("invalid original slot range".to_string())
+                            })?
                     };
+
+                    if orig_bytes.len() != s.csz as usize
+                        || content_digest(orig_bytes) != s.orig_digest
+                    {
+                        return Err(Error::PatchRecordLost(
+                            "saved slot bytes do not match the record".to_string(),
+                        ));
+                    }
 
                     buf.resize(s.csz as usize, 0);
                     f.seek(SeekFrom::Start(u64::from(s.off)))?;
@@ -608,6 +616,10 @@ impl PatchStore {
                 restore_times_ns(&game_path, w.times_ns);
                 Ok(())
             })();
+
+            if let Err(e @ Error::PatchRecordLost(_)) = step {
+                return Err(e);
+            }
 
             if let Err(e) = step {
                 tracing::warn!(wad = %w.game, error = %e, "Could not restore WAD yet");
@@ -648,14 +660,14 @@ fn locate_wad(w: &RecordWad, state: &RecordState, final_dir: Option<&Path>) -> O
     None
 }
 
-fn open_rw(
-    path: &Path,
-    timeout: Duration,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<std::fs::File> {
+fn open_rw(path: &Path, timeout: Duration, cancelled: &dyn Fn() -> bool) -> Result<std::fs::File> {
     let deadline = Instant::now() + timeout;
     loop {
-        match std::fs::OpenOptions::new().read(true).write(true).open(path) {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+        {
             Ok(f) => return Ok(f),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 if Instant::now() >= deadline || cancelled() {
@@ -729,6 +741,8 @@ mod tests {
     use super::*;
     use crate::wad::{ENTRY_SIZE, HEADER_SIZE};
 
+    mod recovery;
+
     fn make_fake_wad(path: &Path, slot_bytes: &[u8]) -> (u64, String) {
         let mut head = vec![0u8; HEADER_SIZE];
         head[0..2].copy_from_slice(b"RW");
@@ -779,14 +793,20 @@ mod tests {
             }],
         };
 
-        store.apply(&patch, Duration::from_secs(1), &|| false).unwrap();
+        store
+            .apply(&patch, Duration::from_secs(1), &|| false)
+            .unwrap();
         assert!(store.is_applied());
         assert_eq!(store.applied_labels(), vec!["test-mod"]);
 
         let on_disk = std::fs::read(&wad_path).unwrap();
         assert_eq!(&on_disk[HEADER_SIZE + ENTRY_SIZE..], &patched[..]);
 
-        assert!(store.restore(Duration::from_secs(1), &|| false, Some(&final_dir)).unwrap());
+        assert!(
+            store
+                .restore(Duration::from_secs(1), &|| false, Some(&final_dir))
+                .unwrap()
+        );
         assert!(!store.is_applied());
 
         let restored = std::fs::read(&wad_path).unwrap();

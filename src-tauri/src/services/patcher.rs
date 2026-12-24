@@ -185,15 +185,21 @@ pub(crate) fn start_patcher_inner(
     }
     let telemetry = crate::telemetry::state(app_handle);
 
-    tracing::debug!("Start patcher requested (external injector)");
-    let injector_exe = if ltk_manager_core::patching::wadalign::is_native_wadalign_enabled() {
+    let native_wadalign = ltk_manager_core::patching::wadalign::is_native_wadalign_enabled();
+    let injector_exe = if native_wadalign {
+        tracing::info!("Start patcher requested (native WadAlign)");
         PathBuf::new()
     } else if let Ok(override_host) = std::env::var("LTK_PATCHER_HOST") {
-        PathBuf::from(override_host)
+        tracing::debug!("Start patcher requested (external injector)");
+        let path = PathBuf::from(override_host);
+        tracing::debug!("Using injector: {}", path.display());
+        path
     } else {
-        resolve_resource(app_handle, INJECTOR_EXE_NAME)?
+        tracing::debug!("Start patcher requested (external injector)");
+        let path = resolve_resource(app_handle, INJECTOR_EXE_NAME)?;
+        tracing::debug!("Using injector: {}", path.display());
+        path
     };
-    tracing::debug!("Using injector: {}", injector_exe.display());
 
     let stored_config = StoredPatcherConfig {
         workshop_projects: config.workshop_projects.clone(),
@@ -246,7 +252,9 @@ pub(crate) fn start_patcher_inner(
     }
 
     let delivery = app_handle.state::<PatcherDeliveryState>().inner().clone();
-    delivery.sync_in_background(&config_snapshot);
+    if !native_wadalign {
+        delivery.sync_in_background(&config_snapshot);
+    }
 
     let events: Arc<dyn PatcherEvents> =
         Arc::new(TauriPatcherEvents::new(app_handle.clone(), is_workshop));

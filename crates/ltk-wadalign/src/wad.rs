@@ -296,6 +296,14 @@ pub fn head_and_toc_of(file: &mut std::fs::File, path: &Path) -> Result<(Vec<u8>
     }
 
     let count = u32::from_le_bytes(head[268..272].try_into().unwrap()) as usize;
+    let available = file.metadata()?.len().saturating_sub(HEADER_SIZE as u64);
+    if count as u64 > available / ENTRY_SIZE as u64 {
+        return Err(Error::InvalidWad {
+            path: path.to_path_buf(),
+            reason: "truncated table of contents".to_string(),
+        });
+    }
+
     let mut toc = vec![0u8; count * ENTRY_SIZE];
     file.read_exact(&mut toc).map_err(|_| Error::InvalidWad {
         path: path.to_path_buf(),
@@ -337,7 +345,10 @@ pub fn wad_toc_data(data: &[u8], path: &Path) -> Result<Toc> {
 }
 
 /// Reads and decompresses a single chunk from an open WAD file.
-pub fn read_chunk_decompressed(file: &mut std::fs::File, entry: &TocEntry) -> Result<Option<Vec<u8>>> {
+pub fn read_chunk_decompressed(
+    file: &mut std::fs::File,
+    entry: &TocEntry,
+) -> Result<Option<Vec<u8>>> {
     file.seek(SeekFrom::Start(u64::from(entry.off)))?;
     let mut raw = vec![0u8; entry.csz as usize];
     file.read_exact(&mut raw)?;
@@ -371,12 +382,18 @@ fn find_overlay_final_dir(overlay_dir: &Path) -> PathBuf {
     }
     if let Ok(entries) = std::fs::read_dir(overlay_dir) {
         for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().eq_ignore_ascii_case("data")
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("data")
                 && entry.path().is_dir()
                 && let Ok(sub_entries) = std::fs::read_dir(entry.path())
             {
                 for sub in sub_entries.flatten() {
-                    if sub.file_name().to_string_lossy().eq_ignore_ascii_case("final")
+                    if sub
+                        .file_name()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case("final")
                         && sub.path().is_dir()
                     {
                         return sub.path();
@@ -403,7 +420,10 @@ pub fn diff_overlay_wads(overlay_dir: &Path, final_dir: &Path) -> Result<Vec<Mod
 
     let mut game_by_rel: HashMap<String, PathBuf> = HashMap::new();
     let mut game_by_name: HashMap<String, PathBuf> = HashMap::new();
-    for entry in WalkDir::new(final_dir).into_iter().filter_map(std::result::Result::ok) {
+    for entry in WalkDir::new(final_dir)
+        .into_iter()
+        .filter_map(std::result::Result::ok)
+    {
         if !entry.file_type().is_file() {
             continue;
         }
@@ -413,19 +433,28 @@ pub fn diff_overlay_wads(overlay_dir: &Path, final_dir: &Path) -> Result<Vec<Mod
             continue;
         }
         if let Ok(rel) = path.strip_prefix(final_dir) {
-            let rel_key = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+            let rel_key = rel
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
             game_by_rel.insert(rel_key, path.to_path_buf());
         }
         game_by_name.insert(name.to_ascii_lowercase(), path.to_path_buf());
     }
 
     let mut out = Vec::new();
-    for entry in WalkDir::new(&overlay_final).into_iter().filter_map(std::result::Result::ok) {
+    for entry in WalkDir::new(&overlay_final)
+        .into_iter()
+        .filter_map(std::result::Result::ok)
+    {
         if !entry.file_type().is_file() {
             continue;
         }
         let overlay_wad = entry.path();
-        let name = overlay_wad.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let name = overlay_wad
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
         if !name.to_ascii_lowercase().ends_with(".wad.client") {
             continue;
         }
@@ -490,6 +519,21 @@ pub fn diff_overlay_wads(overlay_dir: &Path, final_dir: &Path) -> Result<Vec<Mod
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_head_and_toc_rejects_count_beyond_file_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("truncated.wad.client");
+        let mut header = [0; HEADER_SIZE];
+        header[..2].copy_from_slice(b"RW");
+        header[268..].copy_from_slice(&u32::MAX.to_le_bytes());
+        fs_err::write(&path, header).unwrap();
+
+        assert!(matches!(
+            read_head_and_toc(&path),
+            Err(Error::InvalidWad { .. })
+        ));
+    }
 
     #[test]
     fn align_zstd_chunk_round_trips_and_matches_checksum() {
